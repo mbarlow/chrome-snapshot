@@ -70,12 +70,22 @@ Choose a tool and a color in the toolbar.
 
 - **Highlight** and **Box** — Drag from one corner to the opposite corner.
 - **Arrow** — Drag toward the point you want the arrow to indicate.
-- **Text** — Click the image and type a label. Press Enter or click outside to apply it. Press Esc to discard it.
+- **Text** — Click the image and type a label. A long label wraps to more lines. Press Enter or click outside to apply it. Press Esc to discard it.
 - **Undo** — Remove the last mark from this session with the button or `Ctrl/Cmd+Z`.
 
 **Copy** replaces the clipboard image and updates the same history clip.
 **Save PNG** downloads the edited image. Both include the marks as part of the image.
 Press Esc outside the text field to close the editor.
+
+## Test
+
+The browser test loads the unpacked extension in Chromium. It needs `uv`.
+
+```sh
+uv run --no-project --with playwright --with pillow python tests/annotations.py
+```
+
+Set `CHROMIUM` if the browser is not at `/usr/bin/chromium`.
 
 ## Keyboard Shortcut
 

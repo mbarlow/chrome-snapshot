@@ -53,17 +53,23 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
         return true; // Keep message channel open
       });
 
-      document.addEventListener("keydown", (e) => {
+      // Window + capture runs before the page's own shortcut handlers, so an
+      // undo in the editor does not also undo work in the page behind it.
+      window.addEventListener("keydown", (e) => {
         if (!this.isActive || e.isComposing) return;
+        // The label field handles its own keys, including its text undo.
+        if (this.textInput && e.target === this.textInput) return;
         if (e.key === "Escape") {
           this.cleanup();
         } else if (
-          this.screenshotUI && (e.ctrlKey || e.metaKey) && e.key === "z" && !e.shiftKey
+          this.screenshotUI && (e.ctrlKey || e.metaKey) &&
+          e.key.toLowerCase() === "z" && !e.shiftKey
         ) {
           e.preventDefault();
+          e.stopImmediatePropagation();
           this.undo();
         }
-      });
+      }, true);
     }
 
     startSelection() {
@@ -495,11 +501,10 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
     startText(mark) {
       const { canvas, ctx } = this;
       const { x, y, scale, color } = mark;
-      const size = Math.min(20 * scale, canvas.height / 1.4);
-      const height = size * 1.4;
-      const font = `bold ${size}px Arial, sans-serif`;
-      const top = Math.min(y, canvas.height - height);
-      const input = document.createElement("input");
+      const baseSize = Math.min(20 * scale, canvas.height / 1.4);
+      // A textarea wraps long labels. It is laid out in image pixels and scaled
+      // down with a transform, so its line breaks do not depend on the zoom.
+      const input = document.createElement("textarea");
       this.textInput = input;
       input.className = "chrome-snapshot-text";
       input.setAttribute("aria-label", "Annotation text");
@@ -507,24 +512,51 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
       input.autocomplete = "off";
       input.spellcheck = false;
       input.style.color = color;
+      input.style.padding = `0 ${4 * scale}px`;
+      input.style.borderRadius = `${3 * scale}px`;
+      input.style.outlineWidth = `${2 * scale}px`;
+      let label = null;
 
-      // Grow with the text and slide left as needed to keep the label in frame.
+      // Grow with the text, slide left to stay in frame, then wrap. Shrink the
+      // font only when the wrapped lines are taller than the image.
       const fit = () => {
         const zoom = canvas.getBoundingClientRect().width / canvas.width;
-        ctx.font = font;
-        const textWidth = ctx.measureText(input.value || input.placeholder).width;
-        const width = Math.min(canvas.width, textWidth + 10 * scale);
+        let size = baseSize;
+        let width, lines;
+        for (;;) {
+          const font = `bold ${size}px Arial, sans-serif`;
+          ctx.font = font;
+          const textWidth = ctx.measureText(input.value || input.placeholder).width;
+          width = Math.min(canvas.width, textWidth + 10 * scale);
+          input.style.font = font;
+          input.style.lineHeight = size * 1.4 + "px";
+          input.style.width = width + "px";
+          lines = this.wrapLines(input);
+          label = { font, size, lines };
+          if (lines.length * size * 1.4 <= canvas.height || size < 1) break;
+          size *= 0.9;
+        }
+        const height = lines.length * size * 1.4;
         mark.x = Math.min(x, canvas.width - width);
-        input.style.font = `bold ${size * zoom}px Arial, sans-serif`;
-        input.style.height = height * zoom + "px";
-        input.style.top = top * zoom + "px";
+        label.y = Math.max(0, Math.min(y, canvas.height - height));
+        input.style.height = height + "px";
         input.style.left = mark.x * zoom + "px";
-        input.style.width = width * zoom + "px";
+        input.style.top = label.y * zoom + "px";
+        input.style.transform = `scale(${zoom})`;
       };
+      canvas.parentElement.appendChild(input);
       fit();
       const observer = new ResizeObserver(fit);
       observer.observe(canvas);
-      input.addEventListener("input", fit);
+      input.addEventListener("input", () => {
+        // A label has no manual line breaks. Pasted ones become spaces.
+        if (input.value.includes("\n")) {
+          const { selectionStart, selectionEnd } = input;
+          input.value = input.value.replace(/\n/g, " ");
+          input.setSelectionRange(selectionStart, selectionEnd);
+        }
+        fit();
+      });
       input.addEventListener("keydown", (e) => {
         e.stopPropagation();
         if (e.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
@@ -537,11 +569,44 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
         this.textInput = null;
         input.remove();
         if (!input.value.trim()) return;
-        this.annotations.push({ ...mark, y: top + height / 2, font, text: input.value });
+        this.annotations.push({ ...mark, ...label, text: input.value });
         this.render();
       });
-      canvas.parentElement.appendChild(input);
       input.focus({ preventScroll: true });
+    }
+
+    // Split the field's text where the browser wraps it, so the canvas draws
+    // the same lines. Measures a hidden copy with the same layout.
+    wrapLines(input) {
+      const mirror = document.createElement("div");
+      mirror.className = input.className;
+      mirror.style.cssText = input.style.cssText;
+      mirror.style.height = "auto";
+      mirror.style.transform = "none";
+      mirror.style.left = mirror.style.top = "0";
+      mirror.style.visibility = "hidden";
+      mirror.textContent = input.value;
+      // Outside the preview, so the copy cannot make the preview scroll.
+      this.screenshotUI.appendChild(mirror);
+
+      const text = mirror.firstChild;
+      const range = document.createRange();
+      const lines = [""];
+      let offset = 0;
+      let lineTop = null;
+      for (const char of input.value) {
+        range.setStart(text, offset);
+        offset += char.length;
+        range.setEnd(text, offset);
+        const rect = range.getClientRects()[0];
+        if (rect) {
+          if (lineTop !== null && rect.top - lineTop > rect.height / 2) lines.push("");
+          lineTop = rect.top;
+        }
+        lines[lines.length - 1] += char;
+      }
+      mirror.remove();
+      return lines;
     }
 
     undo() {
@@ -558,7 +623,7 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
       this.undoBtn.disabled = !this.annotations.length;
     }
 
-    drawAnnotation({ tool, color, x, y, scale, dx, dy, text, font }) {
+    drawAnnotation({ tool, color, x, y, scale, dx, dy, lines, font, size }) {
       const ctx = this.ctx;
       ctx.save();
       ctx.lineWidth = 3 * scale;
@@ -585,10 +650,13 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         ctx.strokeStyle = "#FFFFFF";
-        const left = x + 4 * scale;
-        const width = this.canvas.width - left - 4 * scale;
-        ctx.strokeText(text, left, y, width);
-        ctx.fillText(text, left, y, width);
+        // 3 * scale at the normal 20 * scale size; thinner for shrunk text.
+        ctx.lineWidth = 0.15 * size;
+        const draw = (method) => lines.forEach((line, i) => {
+          ctx[method](line, x + 4 * scale, y + size * 1.4 * (i + 0.5));
+        });
+        draw("strokeText");
+        draw("fillText");
       }
       ctx.restore();
     }

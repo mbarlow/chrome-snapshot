@@ -7,22 +7,13 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
     constructor() {
       this.isActive = false;
       this.isSelecting = false;
-      this.isHighlighting = false;
       this.selection = null;
-      this.highlightColors = [
-        '#FEF08A', // yellow
-        '#FBCFE8', // pink
-        '#BBF7D0', // green
-        '#BFDBFE', // blue
-        '#FED7AA', // orange
-        '#DDD6FE', // purple
-      ];
-      this.highlightColor = this.highlightColors[0];
-      this.highlights = [];
+      this.tool = null;
+      this.palette = null;
+      this.annotations = [];
 
-      // History entry id for the current capture (set after auto-save), so an
-      // annotated Copy can overwrite the same clip rather than add a new one.
-      this.currentClipId = null;
+      // Copy may need to wait for the initial history save to return an id.
+      this.clipIdPromise = null;
 
       // DOM elements
       this.overlay = null;
@@ -33,6 +24,8 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
       this.screenshotUI = null;
       this.canvas = null;
       this.ctx = null;
+      this.image = null;
+      this.textInput = null;
 
       // Mouse tracking
       this.startX = 0;
@@ -60,10 +53,15 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
         return true; // Keep message channel open
       });
 
-      // Listen for ESC key to close UI
       document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && this.isActive) {
+        if (!this.isActive || e.isComposing) return;
+        if (e.key === "Escape") {
           this.cleanup();
+        } else if (
+          this.screenshotUI && (e.ctrlKey || e.metaKey) && e.key === "z" && !e.shiftKey
+        ) {
+          e.preventDefault();
+          this.undo();
         }
       });
     }
@@ -78,14 +76,13 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
 
     // Reopen a history clip full-size in the editor UI (from the side panel).
     // Skips the selection overlay and the auto-copy/auto-save that follow a
-    // fresh capture — the clip is already in history. currentClipId is set so
-    // a Copy after highlighting overwrites that same entry.
+    // fresh capture — the clip is already in history.
     openClip(dataUrl, clipId) {
       if (this.isActive) this.cleanup();
 
       this.isActive = true;
       this.showScreenshotUI(dataUrl, { fromHistory: true });
-      this.currentClipId = clipId ?? null;
+      this.clipIdPromise = Promise.resolve(clipId);
     }
 
     createOverlay() {
@@ -142,11 +139,6 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
     }
 
     handleMouseDown(e) {
-      if (this.isHighlighting) {
-        this.startHighlight(e);
-        return;
-      }
-
       this.isSelecting = true;
       this.startX = e.clientX;
       this.startY = e.clientY;
@@ -294,6 +286,7 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
       // Remove selection overlay
       if (this.overlay) {
         this.overlay.remove();
+        document.removeEventListener("mousemove", this.onDocumentMouseMove);
       }
 
       // Create screenshot UI
@@ -309,52 +302,35 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
       this.canvas.className = "chrome-snapshot-canvas";
       this.ctx = this.canvas.getContext("2d");
 
-      // Load image
+      // Keep the original pixels for drag previews and undo.
       const img = new Image();
+      this.image = img;
       img.onload = () => {
+        if (this.image !== img) return;
         this.canvas.width = img.width;
         this.canvas.height = img.height;
         this.ctx.drawImage(img, 0, 0);
-
-        // Set canvas display size
-        const maxWidth = window.innerWidth * 0.9;
-        const maxHeight = window.innerHeight - 100;
-        const scale = Math.min(maxWidth / img.width, maxHeight / img.height, 1);
-
-        this.canvas.style.width = img.width * scale + "px";
-        this.canvas.style.height = img.height * scale + "px";
+        this.attachCanvasListeners();
 
         // Raw capture is now on the canvas: copy it to the clipboard and save
-        // it to history immediately. Highlighting + Copy can overwrite later.
+        // it to history immediately. Editing + Copy can overwrite later.
         // Clips reopened from history are already saved — skip both.
-        if (!fromHistory) this.afterCapture();
+        if (!fromHistory) this.clipIdPromise = this.afterCapture(imageData);
       };
       img.src = imageData;
 
-      // Create highlight drag preview element
-      this.highlightPreview = document.createElement("div");
-      this.highlightPreview.className = "chrome-snapshot-highlight-preview";
-      this.highlightPreview.style.display = "none";
-
-      // Create toolbar
-      const toolbar = this.createToolbar();
-
-      // Append elements
       preview.appendChild(this.canvas);
-      preview.appendChild(this.highlightPreview);
       this.screenshotUI.appendChild(preview);
-      this.screenshotUI.appendChild(toolbar);
+      this.screenshotUI.appendChild(this.createToolbar());
 
       document.body.appendChild(this.screenshotUI);
-
-      // Add canvas event listeners for highlighting
-      this.attachCanvasListeners();
     }
 
     // Build an icon button. `icon` is inline SVG markup; `title` doubles as the
     // tooltip and accessible label since the buttons are icon-only.
     makeIconButton(icon, title, onClick, extraClass = "") {
       const btn = document.createElement("button");
+      btn.type = "button";
       btn.className = "chrome-snapshot-btn" + (extraClass ? " " + extraClass : "");
       btn.title = title;
       btn.setAttribute("aria-label", title);
@@ -363,32 +339,65 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
       return btn;
     }
 
+    createPalette(colors) {
+      const row = document.createElement("div");
+      row.className = "chrome-snapshot-swatches";
+      row.hidden = true;
+      const palette = { row, color: Object.values(colors)[0] };
+      for (const [name, color] of Object.entries(colors)) {
+        const swatch = document.createElement("button");
+        swatch.type = "button";
+        swatch.className = "chrome-snapshot-swatch";
+        swatch.style.backgroundColor = color;
+        swatch.title = name;
+        swatch.setAttribute("aria-label", name);
+        swatch.setAttribute("aria-pressed", palette.color === color);
+        swatch.onclick = () => {
+          palette.color = color;
+          for (const item of row.children) {
+            item.setAttribute("aria-pressed", item === swatch);
+          }
+        };
+        row.appendChild(swatch);
+      }
+      return palette;
+    }
+
     createToolbar() {
       const toolbar = document.createElement("div");
       toolbar.className = "chrome-snapshot-toolbar";
 
-      // Highlight toggle
-      this.highlightBtn = this.makeIconButton(
-        ChromeSnapshotUI.ICONS.highlight,
-        "Highlight",
-        () => this.toggleHighlightMode(),
-      );
-
-      // Swatches
-      this.swatchContainer = document.createElement("div");
-      this.swatchContainer.className = "chrome-snapshot-swatches";
-      this.swatchContainer.style.display = "none";
-      this.highlightColors.forEach((color, i) => {
-        const swatch = document.createElement("button");
-        swatch.className = "chrome-snapshot-swatch" + (i === 0 ? " selected" : "");
-        swatch.style.backgroundColor = color;
-        swatch.onclick = () => {
-          this.highlightColor = color;
-          this.swatchContainer.querySelectorAll(".chrome-snapshot-swatch").forEach(s => s.classList.remove("selected"));
-          swatch.classList.add("selected");
-        };
-        this.swatchContainer.appendChild(swatch);
+      const highlights = this.createPalette({
+        Yellow: "#FEF08A", Pink: "#FBCFE8", Green: "#BBF7D0",
+        Blue: "#BFDBFE", Orange: "#FED7AA", Purple: "#DDD6FE",
       });
+      const ink = this.createPalette({
+        Red: "#DC2626", Orange: "#EA580C", Green: "#059669",
+        Blue: "#2563EB", Purple: "#9333EA", Black: "#171717",
+      });
+      const tools = ["Highlight", "Arrow", "Box", "Text"].map((name) => {
+        const tool = name.toLowerCase();
+        const btn = this.makeIconButton(ChromeSnapshotUI.ICONS[tool], name, () => {
+          this.tool = this.tool === tool ? null : tool;
+          this.palette = this.tool === "highlight" ? highlights : ink;
+          highlights.row.hidden = this.tool !== "highlight";
+          ink.row.hidden = !this.tool || this.tool === "highlight";
+          this.canvas.style.cursor = this.tool ? "crosshair" : "default";
+          if (this.tool === "text") this.canvas.style.cursor = "text";
+          for (const button of tools) {
+            button.setAttribute("aria-pressed", button === btn && this.tool !== null);
+          }
+        });
+        btn.setAttribute("aria-pressed", "false");
+        return btn;
+      });
+
+      this.undoBtn = this.makeIconButton(
+        ChromeSnapshotUI.ICONS.undo,
+        "Undo",
+        () => this.undo(),
+      );
+      this.undoBtn.disabled = true;
 
       // Separators
       const sep1 = document.createElement("div");
@@ -419,103 +428,179 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
         "close-btn",
       );
 
-      toolbar.appendChild(this.highlightBtn);
-      toolbar.appendChild(this.swatchContainer);
-      toolbar.appendChild(sep1);
-      toolbar.appendChild(saveBtn);
-      toolbar.appendChild(copyBtn);
-      toolbar.appendChild(sep2);
-      toolbar.appendChild(closeBtn);
+      toolbar.append(
+        ...tools, highlights.row, ink.row, sep1,
+        this.undoBtn, saveBtn, copyBtn, sep2, closeBtn,
+      );
 
       return toolbar;
     }
 
     attachCanvasListeners() {
-      let isDrawing = false;
-      let displayStartX, displayStartY;
+      const canvas = this.canvas;
+      let drag = null;
 
-      this.canvas.addEventListener("mousedown", (e) => {
-        if (!this.isHighlighting) return;
-        isDrawing = true;
+      // Keep marks in image pixels, including the display scale at creation.
+      const point = (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const scale = canvas.width / rect.width;
+        const scaleY = canvas.height / rect.height;
+        return {
+          x: Math.max(0, Math.min(canvas.width, (e.clientX - rect.left) * scale)),
+          y: Math.max(0, Math.min(canvas.height, (e.clientY - rect.top) * scaleY)),
+          scale,
+        };
+      };
 
-        const rect = this.canvas.getBoundingClientRect();
-        displayStartX = e.clientX - rect.left;
-        displayStartY = e.clientY - rect.top;
-
-        this.highlightPreview.style.display = "block";
-        this.highlightPreview.style.left = displayStartX + "px";
-        this.highlightPreview.style.top = displayStartY + "px";
-        this.highlightPreview.style.width = "0";
-        this.highlightPreview.style.height = "0";
-        this.highlightPreview.style.backgroundColor = this.highlightColor + "40";
+      canvas.addEventListener("pointerdown", (e) => {
+        if (!this.tool || e.button !== 0 || !e.isPrimary || drag) return;
         e.preventDefault();
-      });
-
-      this.canvas.addEventListener("mousemove", (e) => {
-        if (!isDrawing) return;
-
-        const rect = this.canvas.getBoundingClientRect();
-        const currentX = e.clientX - rect.left;
-        const currentY = e.clientY - rect.top;
-
-        const left = Math.min(displayStartX, currentX);
-        const top = Math.min(displayStartY, currentY);
-        const width = Math.abs(currentX - displayStartX);
-        const height = Math.abs(currentY - displayStartY);
-
-        this.highlightPreview.style.left = left + "px";
-        this.highlightPreview.style.top = top + "px";
-        this.highlightPreview.style.width = width + "px";
-        this.highlightPreview.style.height = height + "px";
-      });
-
-      this.canvas.addEventListener("mouseup", (e) => {
-        if (!this.isHighlighting || !isDrawing) return;
-        isDrawing = false;
-        this.highlightPreview.style.display = "none";
-
-        const rect = this.canvas.getBoundingClientRect();
-        const scaleX = this.canvas.width / rect.width;
-        const scaleY = this.canvas.height / rect.height;
-
-        const displayEndX = e.clientX - rect.left;
-        const displayEndY = e.clientY - rect.top;
-
-        const left = Math.min(displayStartX, displayEndX);
-        const top = Math.min(displayStartY, displayEndY);
-        const width = Math.abs(displayEndX - displayStartX);
-        const height = Math.abs(displayEndY - displayStartY);
-
-        if (width > 2 && height > 2) {
-          this.addHighlight(left * scaleX, top * scaleY, width * scaleX, height * scaleY);
+        this.textInput?.blur();
+        const mark = { tool: this.tool, color: this.palette.color, ...point(e) };
+        if (this.tool === "text") {
+          this.startText(mark);
+          return;
         }
+
+        drag = { ...mark, pointerId: e.pointerId };
+        canvas.setPointerCapture(e.pointerId);
+      });
+
+      const updateDrag = (e) => {
+        if (drag?.pointerId !== e.pointerId) return;
+        const end = point(e);
+        const dx = end.x - drag.x;
+        const dy = end.y - drag.y;
+        const size = drag.tool === "arrow"
+          ? Math.hypot(dx, dy)
+          : Math.min(Math.abs(dx), Math.abs(dy));
+        const mark = size > 2 * drag.scale ? { ...drag, dx, dy } : null;
+        if (e.type === "pointerup") {
+          drag = null;
+          if (mark) this.annotations.push(mark);
+          this.render();
+        } else {
+          this.render(mark);
+        }
+      };
+      canvas.addEventListener("pointermove", updateDrag);
+      canvas.addEventListener("pointerup", updateDrag);
+      canvas.addEventListener("lostpointercapture", (e) => {
+        if (drag?.pointerId !== e.pointerId) return;
+        drag = null;
+        this.render();
       });
     }
 
-    toggleHighlightMode() {
-      this.isHighlighting = !this.isHighlighting;
-      if (this.isHighlighting) {
-        this.canvas.style.cursor = "crosshair";
-        this.highlightBtn.classList.add("active");
-        this.swatchContainer.style.display = "flex";
-      } else {
-        this.canvas.style.cursor = "default";
-        this.highlightBtn.classList.remove("active");
-        this.swatchContainer.style.display = "none";
-      }
+    startText(mark) {
+      const { canvas, ctx } = this;
+      const { x, y, scale, color } = mark;
+      const size = Math.min(20 * scale, canvas.height / 1.4);
+      const height = size * 1.4;
+      const font = `bold ${size}px Arial, sans-serif`;
+      const top = Math.min(y, canvas.height - height);
+      const input = document.createElement("input");
+      this.textInput = input;
+      input.className = "chrome-snapshot-text";
+      input.setAttribute("aria-label", "Annotation text");
+      input.placeholder = "Type here";
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      input.style.color = color;
+
+      // Grow with the text and slide left as needed to keep the label in frame.
+      const fit = () => {
+        const zoom = canvas.getBoundingClientRect().width / canvas.width;
+        ctx.font = font;
+        const textWidth = ctx.measureText(input.value || input.placeholder).width;
+        const width = Math.min(canvas.width, textWidth + 10 * scale);
+        mark.x = Math.min(x, canvas.width - width);
+        input.style.font = `bold ${size * zoom}px Arial, sans-serif`;
+        input.style.height = height * zoom + "px";
+        input.style.top = top * zoom + "px";
+        input.style.left = mark.x * zoom + "px";
+        input.style.width = width * zoom + "px";
+      };
+      fit();
+      const observer = new ResizeObserver(fit);
+      observer.observe(canvas);
+      input.addEventListener("input", fit);
+      input.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
+        e.preventDefault();
+        if (e.key === "Escape") input.value = "";
+        input.blur();
+      });
+      input.addEventListener("blur", () => {
+        observer.disconnect();
+        this.textInput = null;
+        input.remove();
+        if (!input.value.trim()) return;
+        this.annotations.push({ ...mark, y: top + height / 2, font, text: input.value });
+        this.render();
+      });
+      canvas.parentElement.appendChild(input);
+      input.focus({ preventScroll: true });
     }
 
-    addHighlight(x, y, width, height) {
-      this.ctx.fillStyle = this.highlightColor + "80";
-      this.ctx.fillRect(x, y, width, height);
-      this.highlights.push({ x, y, width, height, color: this.highlightColor });
+    undo() {
+      if (!this.annotations.length) return;
+      this.annotations.pop();
+      this.render();
+    }
+
+    render(preview) {
+      this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      this.ctx.drawImage(this.image, 0, 0);
+      for (const mark of this.annotations) this.drawAnnotation(mark);
+      if (preview) this.drawAnnotation(preview);
+      this.undoBtn.disabled = !this.annotations.length;
+    }
+
+    drawAnnotation({ tool, color, x, y, scale, dx, dy, text, font }) {
+      const ctx = this.ctx;
+      ctx.save();
+      ctx.lineWidth = 3 * scale;
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = ctx.fillStyle = color;
+      if (tool === "highlight") {
+        ctx.fillStyle = color + "80";
+        ctx.fillRect(x, y, dx, dy);
+      } else if (tool === "box") {
+        ctx.strokeRect(x, y, dx, dy);
+      } else if (tool === "arrow") {
+        const length = Math.hypot(dx, dy);
+        const head = Math.min(16 * scale, length * 0.55);
+        ctx.translate(x, y);
+        ctx.rotate(Math.atan2(dy, dx));
+        ctx.fillRect(0, -1.5 * scale, length - head + scale, 3 * scale);
+        ctx.beginPath();
+        ctx.moveTo(length, 0);
+        ctx.lineTo(length - head, -head * 0.45);
+        ctx.lineTo(length - head, head * 0.45);
+        ctx.fill();
+      } else if (tool === "text") {
+        ctx.font = font;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.strokeStyle = "#FFFFFF";
+        const left = x + 4 * scale;
+        const width = this.canvas.width - left - 4 * scale;
+        ctx.strokeText(text, left, y, width);
+        ctx.fillText(text, left, y, width);
+      }
+      ctx.restore();
+    }
+
+    pngBlob() {
+      return new Promise((resolve) => this.canvas.toBlob(resolve, "image/png"));
     }
 
     async saveImage() {
+      const canvas = this.canvas;
       try {
-        const blob = await new Promise((resolve) => {
-          this.canvas.toBlob(resolve, "image/png");
-        });
+        const blob = await this.pngBlob();
 
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
@@ -526,18 +611,24 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
 
-        this.cleanup();
+        if (this.canvas === canvas) this.cleanup();
       } catch (error) {
         console.error("Failed to save image:", error);
       }
     }
 
-    // Copy the current canvas to the clipboard. Returns true on success.
-    // When silent, suppresses the toast (used by the auto-copy on capture).
-    async copyToClipboard(silent = false) {
+    // Snapshot once. Edits or closing the editor during a clipboard write
+    // must not change which PNG or history entry gets updated.
+    async copyToClipboard(original = null) {
+      const canvas = this.canvas;
+      const clipIdPromise = original ? null : this.clipIdPromise;
       try {
-        const blob = await new Promise((resolve) => {
-          this.canvas.toBlob(resolve, "image/png");
+        const blob = await this.pngBlob();
+        const dataUrl = original ?? await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(blob);
         });
 
         // navigator.clipboard only exists in secure contexts (HTTPS or
@@ -552,32 +643,28 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
             ]);
             copied = true;
           } catch (err) {
-            copied = await this.copyViaExecCommand();
+            copied = await this.copyViaExecCommand(dataUrl);
           }
         } else {
-          copied = await this.copyViaExecCommand();
+          copied = await this.copyViaExecCommand(dataUrl);
         }
 
         if (!copied) throw new Error("clipboard write unavailable");
 
         // Keep the history entry in sync with what's on the clipboard, so an
         // annotated copy replaces the raw capture rather than duplicating it.
-        if (this.currentClipId != null) {
-          const dataUrl = this.canvas.toDataURL("image/png");
+        const id = await clipIdPromise;
+        if (id != null) {
           chrome.runtime
-            .sendMessage({
-              type: "UPDATE_CLIP",
-              id: this.currentClipId,
-              dataUrl,
-            })
+            .sendMessage({ type: "UPDATE_CLIP", id, dataUrl })
             .catch(() => {});
         }
 
-        if (!silent) this.showToast("Copied to clipboard");
+        if (!original && this.canvas === canvas) this.showToast("Copied to clipboard");
         return true;
       } catch (error) {
         console.error("Failed to copy to clipboard:", error);
-        if (!silent) this.showToast("Copy failed", true);
+        if (!original && this.canvas === canvas) this.showToast("Copy failed", true);
         return false;
       }
     }
@@ -585,9 +672,8 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
     // Legacy clipboard path for insecure contexts (plain-HTTP pages) where
     // navigator.clipboard is undefined. Selects an offscreen <img> bearing the
     // canvas data and copies it via execCommand, which has no HTTPS gate.
-    copyViaExecCommand() {
+    copyViaExecCommand(dataUrl) {
       return new Promise((resolve) => {
-        const dataUrl = this.canvas.toDataURL("image/png");
         const holder = document.createElement("div");
         holder.contentEditable = "true";
         holder.style.position = "fixed";
@@ -625,27 +711,28 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
     }
 
     // Runs once the raw capture is on the canvas: auto-copy + save to history.
-    async afterCapture() {
-      const copied = await this.copyToClipboard(true);
+    async afterCapture(dataUrl) {
+      const canvas = this.canvas;
+      const copied = await this.copyToClipboard(dataUrl);
 
       try {
-        const dataUrl = this.canvas.toDataURL("image/png");
         const resp = await chrome.runtime.sendMessage({
           type: "SAVE_CLIP",
           dataUrl,
           host: location.hostname,
           url: location.href,
-          w: this.canvas.width,
-          h: this.canvas.height,
+          w: canvas.width,
+          h: canvas.height,
         });
-        if (resp && resp.id != null) this.currentClipId = resp.id;
+        if (this.canvas === canvas) {
+          this.showToast(
+            copied ? "Copied · saved to clips" : "Saved to clips (copy blocked)",
+          );
+        }
+        return resp?.id;
       } catch (error) {
         console.error("Failed to save clip to history:", error);
       }
-
-      this.showToast(
-        copied ? "Copied · saved to clips" : "Saved to clips (copy blocked)",
-      );
     }
 
     showToast(text, isError = false) {
@@ -659,9 +746,16 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
     cleanup() {
       this.isActive = false;
       this.isSelecting = false;
-      this.isHighlighting = false;
-      this.currentClipId = null;
-      this.highlights = [];
+      this.tool = null;
+      this.palette = null;
+      this.clipIdPromise = null;
+      this.annotations = [];
+      this.image = null;
+      this.undoBtn = null;
+      if (this.textInput) {
+        this.textInput.value = "";
+        this.textInput.blur();
+      }
 
       document.removeEventListener("mousemove", this.onDocumentMouseMove);
 
@@ -673,6 +767,8 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
       if (this.screenshotUI) {
         this.screenshotUI.remove();
         this.screenshotUI = null;
+        this.canvas = null;
+        this.ctx = null;
       }
 
       // Notify background script
@@ -685,6 +781,14 @@ if (typeof window.ChromeSnapshotUI === "undefined") {
   ChromeSnapshotUI.ICONS = {
     highlight:
       '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>',
+    arrow:
+      '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20 20 4M7 4h13v13"/></svg>',
+    box:
+      '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="1"/></svg>',
+    text:
+      '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7V4h16v3M12 4v16m-4 0h8"/></svg>',
+    undo:
+      '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 14-6-6 6-6M3 8h11a7 7 0 0 1 0 14h-3"/></svg>',
     save:
       '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
     copy:

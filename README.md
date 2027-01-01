@@ -1,6 +1,6 @@
 # Chrome Snapshot
 
-A Chrome extension for taking screenshots of selected screen areas with highlighting.
+A Chrome extension for capturing and annotating a selected area of a webpage.
 
 <img width="1847" height="886" alt="image" src="https://github.com/user-attachments/assets/6e0593e2-dc06-4df3-91c6-78ec52283830" />
 
@@ -9,7 +9,7 @@ A Chrome extension for taking screenshots of selected screen areas with highligh
 
 - Click and drag to select any area of a webpage
 - Captures copy straight to the clipboard the moment you select
-- Add colored highlights — pressing Copy overwrites the clipboard with the annotated version
+- Add highlights, arrows, boxes, and text in your choice of color
 - Clip history in a side-panel gallery: copy or delete any past clip
 - Search clips by metadata: tags, contents, legible text, origin
 - Paste images from other apps (`Ctrl/Cmd+V`) into the gallery
@@ -63,7 +63,19 @@ and once a clip is analyzed, its AI description, contents, text, and tags.
 
 ## Usage
 
-Click the extension icon or use the keyboard shortcut to start a screenshot. Click and drag to select an area, then save or annotate the result. Press Esc to cancel at any time.
+Click the extension icon or use the keyboard shortcut to start a screenshot.
+Drag to select an area. To edit an existing clip, click its image in Clip History.
+
+Choose a tool and a color in the toolbar.
+
+- **Highlight** and **Box** — Drag from one corner to the opposite corner.
+- **Arrow** — Drag toward the point you want the arrow to indicate.
+- **Text** — Click the image and type a label. Press Enter or click outside to apply it. Press Esc to discard it.
+- **Undo** — Remove the last mark from this session with the button or `Ctrl/Cmd+Z`.
+
+**Copy** replaces the clipboard image and updates the same history clip.
+**Save PNG** downloads the edited image. Both include the marks as part of the image.
+Press Esc outside the text field to close the editor.
 
 ## Keyboard Shortcut
 

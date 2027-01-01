@@ -52,8 +52,8 @@ async function copyClip(dataUrl) {
   }
 }
 
-// Reopen a clip full-size in the active tab's editor, where highlights can
-// be added. Fails on pages the extension can't inject into (chrome:// etc.).
+// Reopen a clip in the active tab for annotation. This fails on pages
+// the extension can't inject into (chrome:// etc.).
 async function openClip(clip) {
   try {
     const resp = await chrome.runtime.sendMessage({
@@ -93,9 +93,7 @@ function makeCard(clip) {
   img.src = clip.dataUrl;
   img.alt = "clip";
   img.loading = "lazy";
-  // Single click anywhere on the image reopens it full-size in the page
-  // editor for highlighting. Copy lives on the toolbar button.
-  img.title = "Open in page";
+  img.title = "Open in page to annotate";
   img.addEventListener("click", () => openClip(clip));
   thumb.appendChild(img);
 

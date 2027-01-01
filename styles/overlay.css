@@ -78,6 +78,8 @@
     left: 0;
     width: 100vw;
     height: 100vh;
+    box-sizing: border-box;
+    padding-bottom: 56px;
     background: rgba(0, 0, 0, 0.92);
     z-index: 2147483647;
     display: flex;
@@ -90,8 +92,6 @@
 
 .chrome-snapshot-preview {
     position: relative;
-    max-width: 90vw;
-    max-height: calc(100vh - 100px);
     border-radius: 6px;
     overflow: hidden;
     box-shadow: 0 4px 24px rgba(0, 0, 0, 0.4);
@@ -99,17 +99,31 @@
 
 .chrome-snapshot-canvas {
     display: block;
+    width: auto;
+    height: auto;
+    max-width: 90vw;
+    max-height: calc(100vh - 100px);
     border: none;
+    padding: 0;
+    margin: 0;
     background: white;
+    touch-action: none;
 }
 
-/* Highlight drag preview */
-.chrome-snapshot-highlight-preview {
+.chrome-snapshot-text {
+    all: initial;
     position: absolute;
-    border: 2px dashed rgba(255, 255, 255, 0.7);
-    pointer-events: none;
-    z-index: 1;
-    border-radius: 2px;
+    box-sizing: border-box;
+    display: block;
+    overflow: hidden;
+    resize: none;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    transform-origin: 0 0;
+    background: rgba(255, 255, 255, 0.96);
+    outline: 2px solid #3B82F6;
+    border-radius: 3px;
+    cursor: text;
 }
 
 /* ── Toolbar ── */
@@ -120,6 +134,9 @@
     left: 50%;
     transform: translateX(-50%);
     display: flex;
+    width: max-content;
+    max-width: calc(100vw - 16px);
+    box-sizing: border-box;
     align-items: center;
     gap: 6px;
     padding: 6px 8px;
@@ -131,6 +148,8 @@
 }
 
 .chrome-snapshot-btn {
+    all: initial;
+    box-sizing: border-box;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -154,12 +173,12 @@
     color: #fff;
 }
 
-.chrome-snapshot-btn.active {
+.chrome-snapshot-btn[aria-pressed="true"] {
     background: #3B82F6;
     color: #fff;
 }
 
-.chrome-snapshot-btn.active:hover {
+.chrome-snapshot-btn[aria-pressed="true"]:hover {
     background: #2563EB;
 }
 
@@ -182,20 +201,37 @@
     background: rgba(255, 255, 255, 0.1);
 }
 
+.chrome-snapshot-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.chrome-snapshot-btn:focus-visible,
+.chrome-snapshot-swatch:focus-visible {
+    outline: 2px solid white;
+    outline-offset: 2px;
+}
+
 /* ── Swatches ── */
 
 .chrome-snapshot-swatches {
     display: flex;
-    gap: 4px;
+    gap: 6px;
     align-items: center;
     padding: 0 2px;
 }
 
+.chrome-snapshot-swatches[hidden] {
+    display: none;
+}
+
 .chrome-snapshot-swatch {
+    all: initial;
+    box-sizing: border-box;
     width: 18px;
     height: 18px;
     border-radius: 50%;
-    border: 2px solid transparent;
+    border: 1px solid rgba(255, 255, 255, 0.35);
     cursor: pointer;
     transition: border-color 0.15s ease, transform 0.1s ease;
     padding: 0;
@@ -207,8 +243,8 @@
     transform: scale(1.2);
 }
 
-.chrome-snapshot-swatch.selected {
-    border-color: #fff;
+.chrome-snapshot-swatch[aria-pressed="true"] {
+    box-shadow: 0 0 0 1px #111, 0 0 0 3px #fff;
 }
 
 /* ── Separator ── */
@@ -254,16 +290,31 @@
 
 /* ── Responsive ── */
 
-@media (max-width: 768px) {
-    .chrome-snapshot-preview {
+@media (max-width: 520px) {
+    .chrome-snapshot-ui {
+        padding-bottom: 86px;
+    }
+
+    .chrome-snapshot-canvas {
         max-width: 95vw;
-        max-height: calc(100vh - 80px);
+        max-height: calc(100vh - 120px);
     }
 
     .chrome-snapshot-toolbar {
         bottom: 10px;
         flex-wrap: wrap;
         justify-content: center;
-        max-width: 95vw;
+        gap: 4px;
+    }
+
+    .chrome-snapshot-swatches {
+        order: 1;
+        flex-basis: 100%;
+        justify-content: center;
+        padding: 4px 0;
+    }
+
+    .chrome-snapshot-separator {
+        display: none;
     }
 }
